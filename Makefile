@@ -21,10 +21,15 @@ validate-registered-versions:
 .PHONY: build-unregistered-versions
 build-unregistered-versions:
 	$(eval PROCESSORS_VERSIONS ?= $(shell $(GOCMD) run ci-tools/main.go get-unregistered-versions))
+	failed=""; \
 	for v in $(PROCESSORS_VERSIONS); do \
 		export PROCESSORS_VERSION=$$v ; \
-		$(MAKE) update-processor-version && $(MAKE) build-wasm && $(MAKE) register-version ; \
-	done
+		if ! ( $(MAKE) update-processor-version && $(MAKE) build-wasm && $(MAKE) register-version ); then \
+			echo "Failed to build version $$v" >&2; \
+			failed="$$failed $$v"; \
+		fi ; \
+	done; \
+	if [ -n "$$failed" ]; then echo "Failed versions:$$failed" >&2; fi
 
 .PHONY: update-processor-version
 update-processor-version:
@@ -41,6 +46,9 @@ update-processor-version:
     	fi; \
     done; \
     $(GOCMD) get $$COLLECTOR_PARAMS;
+	@# Drop every indirect requirement and let tidy re-resolve them at the minimum versions
+	@# this release's modules need (go get never downgrades them on its own).
+	@awk '/\/\/ indirect/ {print "-droprequire=" $$1}' go.mod | xargs $(GOCMD) mod edit
 	$(MAKE) tidy
 
 .PHONY: build-wasm

@@ -20,7 +20,7 @@
     "@lezer/common": "^1.5.1",
     "@lezer/generator": "^1.8.0",
     "codemirror": "^6.0.2",
-    "jsondiffpatch": "^0.7.3",
+    "jsondiffpatch": "^0.7.7",
     "lit": "^3.3.2",
     "split.js": "^1.6.5"
   },
