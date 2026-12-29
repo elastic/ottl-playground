@@ -21,4 +21,4 @@
 
 package internal
 
-const CollectorContribProcessorsVersion = "v0.163.0"
+const CollectorContribProcessorsVersion = "v0.167.0"

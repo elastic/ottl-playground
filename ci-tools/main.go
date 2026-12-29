@@ -33,6 +33,7 @@ import (
 	"strconv"
 	"strings"
 
+	"go.yaml.in/yaml/v3"
 	"golang.org/x/mod/modfile"
 	"golang.org/x/mod/semver"
 )
@@ -167,12 +168,21 @@ func extractProcessorsVersionFromGoModule() (string, error) {
 		return "", err
 	}
 
-	var version string
+	var version, stableVersion string
 	for _, dep := range goModInfo.Require {
 		if dep.Indirect {
 			continue
 		}
 		if isExecutorGoModule(dep) {
+			// Stable (v1+) modules are versioned independently of the contrib release (v0.x),
+			// but all modules of each kind must be on the same version.
+			if semver.Major(dep.Mod.Version) != "v0" {
+				if stableVersion != "" && stableVersion != dep.Mod.Version {
+					return "", fmt.Errorf("multiple stable opentelemetry-collector-contrib versions found: %q and %q", stableVersion, dep.Mod.Version)
+				}
+				stableVersion = dep.Mod.Version
+				continue
+			}
 			if version != "" && version != dep.Mod.Version {
 				return "", fmt.Errorf("multiple opentelemetry-collector-contrib versions found: %q and %q", version, dep.Mod.Version)
 			}
@@ -277,6 +287,19 @@ func validateWebAssemblyVersions() error {
 	return nil
 }
 
+type versionsYAML struct {
+	ModuleSets moduleSets `yaml:"module-sets"`
+}
+
+type moduleSets struct {
+	StableBase moduleSet `yaml:"stable-base"`
+}
+
+type moduleSet struct {
+	Version string   `yaml:"version"`
+	Modules []string `yaml:"modules"`
+}
+
 func generateProcessorsGoGetArgument(version string) (string, error) {
 	goModFile, err := os.Open("go.mod")
 	if err != nil {
@@ -297,12 +320,31 @@ func generateProcessorsGoGetArgument(version string) (string, error) {
 		return "", err
 	}
 
+	versionsRes, err := http.Get(fmt.Sprintf("https://raw.githubusercontent.com/open-telemetry/opentelemetry-collector-contrib/refs/tags/%s/versions.yaml", version))
+	if err != nil {
+		return "", err
+	}
+	defer func() {
+		_ = versionsRes.Body.Close()
+	}()
+
+	if versionsRes.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("unexpected status %d fetching versions.yaml for %s", versionsRes.StatusCode, version)
+	}
+
+	var versionsYaml versionsYAML
+	err = yaml.NewDecoder(versionsRes.Body).Decode(&versionsYaml)
+	if err != nil {
+		return "", err
+	}
+
 	var argument strings.Builder
 	// Force downgrade OTTL for versions prior v1
-	if semver.Compare(version, "v0.164.0") < 0 {
+	if !slices.Contains(versionsYaml.ModuleSets.StableBase.Modules, "github.com/open-telemetry/opentelemetry-collector-contrib/pkg/ottl") {
 		argument.WriteString(fmt.Sprintf("github.com/open-telemetry/opentelemetry-collector-contrib/pkg/ottl@%s", version))
 		argument.WriteString(" ")
 	}
+
 	seem := map[string]bool{}
 	for _, dep := range goModInfo.Require {
 		if dep.Indirect {
@@ -310,7 +352,11 @@ func generateProcessorsGoGetArgument(version string) (string, error) {
 		}
 		if !seem[dep.Mod.Path] && isExecutorGoModule(dep) {
 			seem[dep.Mod.Path] = true
-			argument.WriteString(fmt.Sprintf("%s@%s", dep.Mod.Path, version))
+			if slices.Contains(versionsYaml.ModuleSets.StableBase.Modules, dep.Mod.Path) {
+				argument.WriteString(fmt.Sprintf("%s@%s", dep.Mod.Path, versionsYaml.ModuleSets.StableBase.Version))
+			} else {
+				argument.WriteString(fmt.Sprintf("%s@%s", dep.Mod.Path, version))
+			}
 			argument.WriteString(" ")
 		}
 	}
